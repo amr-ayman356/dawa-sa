@@ -1,6 +1,6 @@
 /* Offline shell for دليل الدوا السعودي. Static assets only; no third-party requests.
    Bump CACHE when publishing new data or assets so returning visitors get the update. */
-var CACHE = 'dawa-sa-v1';
+var CACHE = 'dawa-sa-v2';
 var ASSETS = [
   './',
   './index.html',
@@ -34,7 +34,8 @@ self.addEventListener('fetch', function (e) {
   var req = e.request;
   if (req.method !== 'GET' || new URL(req.url).origin !== self.location.origin) return;
   var url = new URL(req.url).pathname;
-  var isShell = req.mode === 'navigate' || /\.(?:js|css|webmanifest)$/.test(url) || url.endsWith('/');
+  var isData = url.indexOf('/data/') !== -1;
+  var isShell = isData || req.mode === 'navigate' || /\.(?:js|css|webmanifest)$/.test(url) || url.endsWith('/');
 
   if (isShell) {
     // network first so a new version lands, cache when offline

@@ -144,7 +144,7 @@
 
   function boot() {
     view.innerHTML = '<div class="skel">جاري تحميل قاعدة البيانات…</div>';
-    fetch('data/drugs.json', { credentials: 'omit' })
+    fetch('data/drugs.json', { credentials: 'omit', cache: 'no-cache' })
       .then(function (res) {
         if (!res.ok) throw new Error('HTTP ' + res.status);
         return res.json();
