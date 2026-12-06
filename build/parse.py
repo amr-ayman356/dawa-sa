@@ -173,7 +173,8 @@ def clean_ar(s):
 def main():
     det = json.load(open(DET))
     arn = dict((k, v) for k, v in json.load(open(ARN)))
-    dicts = {'sci': {}, 'mfr': {}, 'cls': {}, 'route': {}}
+    # index -> name lists, same shape as the Egyptian app's dict
+    dicts = {'sci': [], 'mfr': [], 'cls': [], 'route': []}
     idx = {'sci': {}, 'mfr': {}, 'cls': {}, 'route': {}}
 
     def di(kind, val):
@@ -182,7 +183,7 @@ def main():
             return -1
         if val not in idx[kind]:
             idx[kind][val] = len(dicts[kind])
-            dicts[kind][val] = val
+            dicts[kind].append(val)
         return idx[kind][val]
 
     rows = []
