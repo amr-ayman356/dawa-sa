@@ -173,7 +173,7 @@ main{min-height:44vh;padding-bottom:28px}
 .alt .ap small{display:block;font-size:9px;color:var(--muted-2);margin-top:1px;font-weight:700}
 .badge{display:inline-block;font-size:9.5px;font-weight:800;padding:2px 7px;border-radius:8px;background:var(--soft);color:#1f4a3a;vertical-align:middle;margin-inline-start:5px}
 .badge.here{background:#f0e9db;color:#6e665a}
-.diff{font-size:9.5px;color:#1f4a3a;background:var(--soft);font-weight:800;direction:ltr;unicode-bidi:isolate;display:inline-block;border-radius:8px;padding:3px 6px;min-width:40px;text-align:center}
+.diff{font-size:9.5px;color:var(--muted-2);background:none;font-weight:700;direction:ltr;unicode-bidi:isolate;display:inline-block;padding:0;min-width:36px;text-align:center}
 details.more-alt{margin-top:0}
 details.more-alt summary{list-style:none;padding:11px 14px;border-top:1px solid var(--line-2);font-size:11.5px;font-weight:700;color:var(--muted);text-align:center;cursor:pointer;background:#fdfaf3}
 details.more-alt summary::-webkit-details-marker{display:none}
