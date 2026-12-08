@@ -750,7 +750,19 @@
           return pa === pb ? 0 : (pa < pb ? -1 : 1);
         });
       }
-      groups.push({ form: parts[0], strength: parts[1], items: list, byUnit: byUnit });
+      var knownForm = parts[0] && parts[0] !== 'other';
+      var knownStrength = !!parts[1];
+      var cur = currentIdx != null ? row(currentIdx) : null;
+      var sameAsCur = !cur || (cur[8] === parts[0] && (cur[9] || '') === parts[1]);
+      var why = '';
+      if (!knownStrength) why = 'تركيز غير محدد';
+      else if (!knownForm) why = 'شكل غير محدد';
+      else if (cur && !sameAsCur) why = cur[8] !== parts[0] ? 'شكل مختلف' : 'تركيز مختلف';
+      groups.push({
+        form: parts[0], strength: parts[1], items: list, byUnit: byUnit,
+        comparable: knownForm && knownStrength && list.length >= 2 && sameAsCur,
+        refWhy: why
+      });
     });
     groups.sort(function (a, b) {
       var ca = currentIdx != null && a.items.indexOf(currentIdx) >= 0 ? 1 : 0;
@@ -762,21 +774,34 @@
     return groups;
   }
 
+  function refReason(r, refForm, refStrength) {
+    var st = r[9] || '';
+    if (!st) return 'تركيز غير محدد';
+    if (refForm && r[8] !== refForm) return 'شكل مختلف';
+    if (refStrength && st !== refStrength) return 'تركيز مختلف';
+    return 'مرجع فقط';
+  }
+
   function altListHtml(g, currentIdx) {
     var byUnit = g.byUnit != null ? g.byUnit : useUnitPrice(g.items);
+    var comparable = g.comparable !== false;
+    var showRef = !comparable && g.refWhy !== '';
     var best = null, bestP = Infinity;
-    g.items.forEach(function (i) {
-      var p = priceKey(i, byUnit);
-      if (p < bestP) { bestP = p; best = i; }
-    });
+    if (comparable) {
+      g.items.forEach(function (i) {
+        var p = priceKey(i, byUnit);
+        if (p < bestP) { bestP = p; best = i; }
+      });
+    }
     var shown = g.items.slice(0, GROUP_CAP);
     var rest = g.items.slice(GROUP_CAP);
     function item(i) {
       var r = row(i);
       var p = priceKey(i, byUnit);
       var isCur = i === currentIdx;
-      var isBest = i === best;
-      var diff = (bestP > 0 && isFinite(p) && p > bestP) ? Math.round((p / bestP - 1) * 100) : 0;
+      var isBest = comparable && i === best;
+      var diff = (comparable && bestP > 0 && isFinite(p) && p > bestP) ? Math.round((p / bestP - 1) * 100) : 0;
+      var why = comparable ? '' : (g.refWhy !== undefined ? g.refWhy : refReason(r, g.refForm, g.refStrength));
       return '<a class="alt' + (isCur ? ' cur' : '') + '" href="#/d/' + i + '">' +
         '<div><div class="an">' + esc(arName(r)) +
         (isBest ? '<span class="badge">الأرخص</span>' : '') +
@@ -785,6 +810,7 @@
         '<div class="ap"><b class="num">' + money(r[7]) + '</b>' +
         (hasUnitLine(r) ? '<small>' + perUnit(r[11]) + ' / ' + esc(r[12]) + '</small>' : '') +
         (diff ? '<small class="diff" dir="ltr">+' + diff + '%</small>' : '') +
+        (why ? '<small class="why">' + why + '</small>' : '') +
         '</div></a>';
     }
     var html = '<div class="card list">' + shown.map(item).join('');
@@ -792,6 +818,9 @@
       html += '<details class="more-alt"><summary>عرض ' + rest.length + ' بديل آخر</summary>' + rest.map(item).join('') + '</details>';
     }
     html += '</div>';
+    if (showRef) {
+      html += '<div class="note quiet ref-note">مرجع فقط — مش بديل مباشر. راجع الطبيب أو الصيدلي قبل الصرف.</div>';
+    }
     return html;
   }
 
@@ -804,11 +833,13 @@
     var html = '<div class="dp-top"><h1 class="dp-name ltr">' + esc(name) + '</h1>' +
       '<div class="dp-en">' + list.length + ' دواء مسجل بنفس المادة الفعالة · من ' + money(lo) + ' إلى ' + money(hi) + ' ر.س</div>' +
       '<a class="back" href="#/"><svg viewBox="0 0 24 24"><path d="M15 6l-6 6 6 6"/></svg> بحث جديد</a></div>';
-    html += sortBarHtml();
+    html += sortBarHtml() +
+      '<div class="lead-note">مقارنة سعر بس: الأرخص والفرق بيتحسبوا جوّه نفس الشكل والتركيز بالظبط. أي شكل أو تركيز مختلف مرجع فقط.</div>';
     var groups = buildGroups(list, null);
     groups.forEach(function (g) {
       html += '<div class="grp"><div class="grp-h"><span class="gt">' + esc(S.forms[g.form] || S.forms.other) + '</span>' +
         (g.strength ? '<span class="gs ltr">' + esc(g.strength) + '</span>' : '<span class="gs">تركيز غير محدد</span>') +
+          (g.comparable || g.refWhy === '' ? '' : '<span class="badge ref">مرجع فقط</span>') +
         (g.byUnit && S.sort === 'price' ? '<span class="gu">بسعر الوحدة</span>' : '') +
         '<span class="gc">' + g.items.length + '</span></div>' + altListHtml(g, null) + '</div>';
     });
@@ -862,10 +893,12 @@
       var groups = buildGroups(list, i);
       var total = list.length - 1;
       html += '<div class="sec-t">البدائل بنفس المادة الفعالة · ' + total + ' دواء</div>' + sortBarHtml();
+      html += '<div class="lead-note">مقارنة سعر بس: الأرخص والفرق بيتحسبوا جوّه نفس الشكل والتركيز بالظبط. أي شكل أو تركيز مختلف مرجع فقط ومش بديل مباشر.</div>';
       groups.forEach(function (g) {
         html += '<div class="grp" style="margin-top:10px"><div class="grp-h"><span class="gt">' +
           esc(S.forms[g.form] || S.forms.other) + '</span>' +
           (g.strength ? '<span class="gs ltr">' + esc(g.strength) + '</span>' : '<span class="gs">تركيز غير محدد</span>') +
+          (g.comparable || g.refWhy === '' ? '' : '<span class="badge ref">مرجع فقط</span>') +
           '<span class="gc">' + g.items.length + '</span></div>' + altListHtml(g, i) + '</div>';
       });
     } else {
@@ -875,7 +908,8 @@
     var fam = familyOf(r);
     if (fam) {
       html += '<div class="sec-t">من نفس العائلة الدوائية · ' + esc(fam.ar) + ' · ' + fam.total + ' دواء</div>' +
-        altListHtml({ items: fam.items, byUnit: fam.byUnit }, null) +
+        '<div class="lead-note">مقارنة سعر بس — دي تركيبات مختلفة، مرجع فقط.</div>' +
+        altListHtml({ items: fam.items, byUnit: fam.byUnit, comparable: false, refWhy: '' }, null) +
         '<div class="note quiet">أدوية تُستخدم في نفس المجموعة العلاجية' + (fam.narrow ? ' وبنفس الشكل' : '') + ' لكن بتركيبات مختلفة — ليست بدائل مباشرة. ' +
         (fam.total > fam.items.length ? 'معروض أرخص ' + fam.items.length + ' من ' + fam.total + '. ' : '') +
         'راجع الطبيب أو الصيدلي.</div>';

@@ -282,3 +282,8 @@ details.more-alt summary::-webkit-details-marker{display:none}
 .bchips{display:flex;flex-wrap:wrap;gap:6px;margin-top:8px}
 .bc-k{font-size:10px;font-weight:700;color:var(--muted-2);width:100%}
 .bchip{font:inherit;font-size:11px;font-weight:700;color:#4c453a;background:var(--card);border:1px solid var(--line);border-radius:99px;padding:5px 10px;cursor:pointer}
+
+.lead-note{background:var(--soft,#eaf2ef);border:1px solid #cfe2db;border-radius:12px;padding:10px 12px;margin:8px 0 10px;font-size:12.5px;line-height:1.6;color:var(--accent-ink,#14453b)}
+.badge.ref{background:#eef1f1;color:var(--muted,#5f6b76)}
+.why{display:block;color:var(--muted,#5f6b76);font-size:11px;margin-top:2px}
+.ref-note{margin-top:8px}
