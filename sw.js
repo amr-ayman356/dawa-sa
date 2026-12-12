@@ -1,7 +1,7 @@
 /* Offline shell for دليل الدوا السعودي. Static assets only; no third-party requests.
    Bump CACHE when publishing new data or assets so returning visitors get the update. */
 var PREFIX = 'dawa-sa:';
-var CACHE = PREFIX + 'shell-v1';
+var CACHE = PREFIX + 'shell-v2';
 var ASSETS = [
   './',
   './index.html',
