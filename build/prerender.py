@@ -450,14 +450,28 @@ def main():
     if args.copy_assets:
         os.makedirs(os.path.join(out, "assets"), exist_ok=True)
         os.makedirs(os.path.join(out, "icons"), exist_ok=True)
-        for name in ("app.css", "static.css"):
+        for name in ("app.css", "app.js", "static.css"):
             shutil.copy2(os.path.join(args.src, "assets", name), os.path.join(out, "assets", name))
         for name in os.listdir(os.path.join(args.src, "icons")):
             shutil.copy2(os.path.join(args.src, "icons", name), os.path.join(out, "icons", name))
         shutil.copy2(os.path.join(args.src, "index.html"), os.path.join(out, "index.html"))
+        # the app itself, so the preview copy is usable, not just crawlable
+        for name in ("manifest.webmanifest", "sw.js"):
+            srcf = os.path.join(args.src, name)
+            if os.path.exists(srcf):
+                shutil.copy2(srcf, os.path.join(out, name))
+        os.makedirs(os.path.join(out, "data"), exist_ok=True)
+        shutil.copy2(os.path.join(args.src, "data", "drugs.json"), os.path.join(out, "data", "drugs.json"))
 
     if not os.path.exists(os.path.join(out, "index.html")):
         shutil.copy2(os.path.join(args.src, "index.html"), os.path.join(out, "index.html"))
+        # the app itself, so the preview copy is usable, not just crawlable
+        for name in ("manifest.webmanifest", "sw.js"):
+            srcf = os.path.join(args.src, name)
+            if os.path.exists(srcf):
+                shutil.copy2(srcf, os.path.join(out, name))
+        os.makedirs(os.path.join(out, "data"), exist_ok=True)
+        shutil.copy2(os.path.join(args.src, "data", "drugs.json"), os.path.join(out, "data", "drugs.json"))
     block = (HOME_BLOCK if args.app == "eg" else HOME_BLOCK_SA).format(
         h1=app["h1"], sub=app["sub"], count=f"{len(rows):,}",
         asof=asof_label(asof), reg_url=app["reg_url"], reg_link_text=app["reg_link_text"])
