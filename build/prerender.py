@@ -94,16 +94,14 @@ def asof_label(asof):
     return f"{AR_MONTHS[mi]} {m[1]}" if 0 <= mi < 12 else asof
 
 
-def asof_iso(asof):
-    """Last day of the data month, or the exact date when one is given."""
-    if re.match(r"^\d{4}-\d{2}-\d{2}$", asof or ""):
-        return asof
-    m = re.match(r"^(\d{4})-(\d{2})$", asof or "")
+def month_bounds(asof):
+    """(first day, last day) of the month the prices belong to."""
+    m = re.match(r"^(\d{4})-(\d{2})", asof or "")
     if not m:
-        return ""
+        return "", ""
     import calendar
     y, mo = int(m[1]), int(m[2])
-    return f"{y:04d}-{mo:02d}-{calendar.monthrange(y, mo)[1]:02d}"
+    return f"{y:04d}-{mo:02d}-01", f"{y:04d}-{mo:02d}-{calendar.monthrange(y, mo)[1]:02d}"
 
 
 def slugify(text):
@@ -178,13 +176,14 @@ def drug_jsonld(idx, r, slug, base, app, rows, forms, dct, asof):
             "name": r[0],
             "alternateName": name_ar,
             "url": url,
-            "dateModified": asof_iso(asof),
             "offers": {
                 "@type": "Offer",
                 "price": f"{float(r[7]):.2f}",
                 "priceCurrency": app["cur_code"],
                 "availability": "https://schema.org/InStock",
                 "url": url,
+                "validFrom": month_bounds(asof)[0],
+                "priceValidUntil": month_bounds(asof)[1],
             },
         },
     ]

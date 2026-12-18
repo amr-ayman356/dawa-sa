@@ -89,13 +89,13 @@ def main():
         offer = drug.get("offers", {})
         if offer.get("price") != f"{float(r[7]):.2f}" or offer.get("priceCurrency") != app["cur_code"]:
             problems.append(f"row {i} offer {offer.get('price')} {offer.get('priceCurrency')} != {r[7]}")
-        if not drug.get("dateModified"):
-            problems.append(f"row {i} no dateModified")
+        if not offer.get("priceValidUntil") or not offer.get("validFrom"):
+            problems.append(f"row {i} offer missing priceValidUntil/validFrom")
         checks.append({
             "row": i, "slug": slugs[i], "name": r[0],
             "price_in_html": f"{price} {app['cur']}",
             "jsonld_price": offer.get("price"), "jsonld_currency": offer.get("priceCurrency"),
-            "dateModified": drug.get("dateModified"), "bytes": len(html.encode()),
+            "priceValidUntil": offer.get("priceValidUntil"), "bytes": len(html.encode()),
         })
 
     print(json.dumps({
