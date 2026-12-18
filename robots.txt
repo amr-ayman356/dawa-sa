@@ -1,2 +1,4 @@
 User-agent: *
 Allow: /
+
+Sitemap: https://amr-ayman356.github.io/dawa-sa/sitemap.xml
