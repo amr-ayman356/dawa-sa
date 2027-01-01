@@ -1,52 +1,61 @@
 #!/usr/bin/env python3
 """Daily SFDA price refresh for دليل الدوا السعودي.
 
-What it does, in order:
-  1. Reads every page of the SFDA drug list and keeps the raw rows with the fetch date.
-  2. Validates the layout. If the page changed shape it exits 1 with a loud message and
-     touches nothing. A silent layout change is how a price list becomes fiction.
-  3. Compares with data/drugs.json: matched, price differs, only in one.
-  4. Only with --write does it update data/drugs.json, and it writes the change list
-     next to it so the update can be checked afterwards.
+Order of work:
+  1. Read every page of the SFDA drug list (plain HTTPS, paced).
+  2. Check the source is really the list before trusting a single price:
+     header names, rows per page, price parse rate, total row band, and the
+     share of known product identities from the last published data.
+  3. Compare against data/drugs.json.
+  4. Re-read EVERY candidate price change on its own page, by product name,
+     and keep only the ones the second read confirms.
+  5. Refuse to write if the number of changes is implausibly large, which is
+     what a stale or substituted source looks like.
+  6. Only with --write: update data/drugs.json, write the change list, and
+     write one dated snapshot. No change, no snapshot, no commit.
 
-Transport: TinyFish TinyFetch when TINYFISH_API_KEY is set (free tier: 1,000 URLs/day,
-150/min), otherwise a plain HTTPS GET. Both return the same table; the TinyFish path is
-what the trial proved.
+Why step 4 exists: on 1 January 2027 a different fetch route returned tables
+that looked perfect, page after page, and carried 33 wrong prices. Nothing
+about the shape of those pages gave it away. Only re-reading the product on
+the live site did. Never write a price that has been read once.
 
-Usage:
-  python3 build/sfda_refresh.py                 # dry run: fetch, validate, compare, print
-  python3 build/sfda_refresh.py --write         # update data/drugs.json + change list
-  python3 build/sfda_refresh.py --pages 20      # small sample run for a smoke test
+Exit codes: 0 ok, 1 layout/source failure (nothing written), 2 source blocked.
 """
-import json, os, re, sys, time, datetime, urllib.request, collections
+import json, os, re, sys, time, datetime, urllib.request, urllib.parse, collections
 
 BASE = 'https://www.sfda.gov.sa/en/drugs-list'
+SEARCH = 'https://www.sfda.gov.sa/en/drugs-list?TradeName='
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 DATA = os.path.join(REPO, 'data', 'drugs.json')
 SNAPDIR = os.path.join(REPO, 'data', 'snapshots')
+SNAP_KEEP_DAYS = 30
 TINY_KEY = os.environ.get('TINYFISH_API_KEY', '').strip()
 HEADER = ['Scientific Name', 'Trade Name', 'Strength', 'Doesage Form', 'Price', 'Details']
-UA = 'Mozilla/5.0 (compatible; dawa-sa-refresh/1.0)'
+UA = 'Mozilla/5.0 (compatible; dawa-sa-refresh/2.0)'
 MAX_PAGES = 900
 WAF_RE = re.compile(r'requested URL was rejected|Request Rejected|support ID', re.I)
 BLOCKED = object()
 
+# Guard rails
+MIN_IDENTITY_OVERLAP = 0.90     # share of known products that must still appear
+MAX_ROW_DRIFT = 0.15            # row count vs the published data
+MAX_CHANGE_SHARE = 0.02         # share of matched prices allowed to move at once
+MAX_CHANGES = 200
+
 
 def fail(msg):
-    print('LAYOUT FAILURE: ' + msg, file=sys.stderr)
-    print('Nothing was written. The SFDA list no longer looks the way the parser expects.', file=sys.stderr)
+    print('SOURCE FAILURE: ' + msg, file=sys.stderr)
+    print('Nothing was written.', file=sys.stderr)
     sys.exit(1)
 
 
 def blocked(msg):
     print('SOURCE BLOCKED: ' + msg, file=sys.stderr)
-    print('SFDA\'s firewall rejected the requests. This is not a layout change and nothing was written.', file=sys.stderr)
-    print('Wait and run again later; a burst of requests is what triggers it.', file=sys.stderr)
+    print('SFDA\'s firewall rejected the requests. Not a layout change; nothing written.', file=sys.stderr)
     sys.exit(2)
 
 
 def parse_md(md):
-    """Return (header_cells, rows) from one page of markdown."""
     header, rows = None, []
     for line in md.split('\n'):
         t = line.strip()
@@ -64,62 +73,10 @@ def parse_md(md):
     return header, rows
 
 
-def fetch_tinyfish(pages):
-    out = {}
-    for p in pages:
-        url = BASE + '?page=%d' % p
-        body = json.dumps({'urls': [url], 'format': 'markdown', 'ttl': 0}).encode()
-        req = urllib.request.Request('https://api.fetch.tinyfish.ai', data=body, method='POST',
-                                     headers={'X-API-Key': TINY_KEY, 'Content-Type': 'application/json'})
-        for attempt in range(3):
-            try:
-                with urllib.request.urlopen(req, timeout=60) as r:
-                    j = json.loads(r.read().decode())
-                res = (j.get('results') or [{}])[0]
-                if res.get('text'):
-                    out[p] = res['text']
-                    break
-                errs = [e.get('error') for e in (j.get('errors') or [])]
-                print('page %d: %s' % (p, ','.join(errs) or 'no text'), file=sys.stderr)
-                break
-            except Exception as e:            # 429 and friends
-                if attempt == 2:
-                    print('page %d failed: %s' % (p, e), file=sys.stderr)
-                time.sleep(3 * (attempt + 1))
-        time.sleep(0.05)
-    return out
-
-
-def fetch_direct(pages):
-    out = {}
-    for p in pages:
-        url = BASE + '?page=%d' % p
-        for attempt in range(3):
-            try:
-                req = urllib.request.Request(url, headers={'User-Agent': UA})
-                with urllib.request.urlopen(req, timeout=45) as r:
-                    html = r.read().decode('utf-8', 'replace')
-                md = html_to_md_table(html)
-                if md is BLOCKED:
-                    print('page %d: firewall rejection, backing off' % p, file=sys.stderr)
-                    time.sleep(45 * (attempt + 1))
-                    continue
-                out[p] = md
-                break
-            except Exception as e:
-                if attempt == 2:
-                    print('page %d failed: %s' % (p, e), file=sys.stderr)
-                time.sleep(2 * (attempt + 1))
-        time.sleep(0.4)
-    return out
-
-
 def html_to_md_table(html):
-    """Turn the server-rendered table into the same pipe format the parser reads."""
-    body = html
-    if WAF_RE.search(body[:3000]):
+    if WAF_RE.search(html[:3000]):
         return BLOCKED
-    m = re.search(r'<table.*?</table>', body, re.S | re.I)
+    m = re.search(r'<table.*?</table>', html, re.S | re.I)
     if not m:
         return ''
     lines = []
@@ -127,62 +84,87 @@ def html_to_md_table(html):
         cells = []
         for td in re.findall(r'<t[dh][^>]*>(.*?)</t[dh]>', tr, re.S | re.I):
             txt = re.sub(r'<[^>]+>', ' ', td)
-            txt = (txt.replace('&nbsp;', ' ').replace('&amp;', '&').replace('&#039;', "'")
-                      .replace('&quot;', '"').replace('&lt;', '<').replace('&gt;', '>'))
+            for a, b in [('&nbsp;', ' '), ('&amp;', '&'), ('&#039;', "'"), ('&quot;', '"'), ('&lt;', '<'), ('&gt;', '>')]:
+                txt = txt.replace(a, b)
             cells.append(re.sub(r'\s+', ' ', txt).strip())
         if cells:
             lines.append('| ' + ' | '.join(cells) + ' |')
     return '\n'.join(lines)
 
 
+def get(url, tries=4):
+    """Return markdown for a URL, BLOCKED on the firewall, or '' on failure."""
+    for attempt in range(tries):
+        try:
+            req = urllib.request.Request(url, headers={'User-Agent': UA, 'Accept-Language': 'en'})
+            with urllib.request.urlopen(req, timeout=45) as r:
+                html = r.read().decode('utf-8', 'replace')
+            md = html_to_md_table(html)
+            if md is BLOCKED:
+                time.sleep(20 * (attempt + 1))
+                continue
+            return md
+        except Exception as e:
+            print('fetch failed (%s): %s' % (url, e), file=sys.stderr)
+            time.sleep(3 * (attempt + 1))
+    return ''
+
+
+def fetch_tinyfish(url):
+    body = json.dumps({'urls': [url], 'format': 'markdown', 'ttl': 0}).encode()
+    req = urllib.request.Request('https://api.fetch.tinyfish.ai', data=body, method='POST',
+                                 headers={'X-API-Key': TINY_KEY, 'Content-Type': 'application/json'})
+    with urllib.request.urlopen(req, timeout=60) as r:
+        j = json.loads(r.read().decode())
+    res = (j.get('results') or [{}])[0]
+    return res.get('text') or ''
+
+
 def collect(max_pages=MAX_PAGES):
     today = datetime.date.today().isoformat()
-    fetch = fetch_tinyfish if TINY_KEY else fetch_direct
-    rows, page, prev_sig, pages_done = [], 1, None, 0
-    header_seen = None
+    rows, page, prev_sig, pages_done, header_seen = [], 1, None, 0, None
     while page <= max_pages:
-        batch = list(range(page, min(page + 25, max_pages + 1)))
-        got = fetch(batch)
-        if not got:
-            blocked('nothing came back for pages %d-%d' % (batch[0], batch[-1]))
-        for p in batch:
-            md = got.get(p)
-            if not md:
-                fail('page %d came back empty' % p)
-            hdr, prows = parse_md(md)
-            if hdr:
-                header_seen = hdr
-            sig = json.dumps(prows[:3], ensure_ascii=False)
-            if sig == prev_sig:                    # the site clamps past the last page
-                page = max_pages + 1
-                break
-            prev_sig = sig
-            for c in prows:
-                rows.append({'page': p, 'sci': c[0], 'trade': c[1], 'strength': c[2],
-                             'form': c[3], 'price': c[4], 'fetched_on': today})
-            pages_done += 1
-            page = p + 1
-        print('pages %d, rows %d' % (pages_done, len(rows)), file=sys.stderr)
-    validate(header_seen, rows, pages_done)
+        md = fetch_tinyfish(BASE + '?page=%d' % page) if TINY_KEY else get(BASE + '?page=%d' % page)
+        if not md:
+            if not rows:
+                blocked('nothing came back at page %d' % page)
+            fail('page %d came back empty after %d pages' % (page, pages_done))
+        hdr, prows = parse_md(md)
+        if hdr:
+            header_seen = hdr
+        sig = json.dumps(prows[:3], ensure_ascii=False)
+        if sig == prev_sig:
+            break                                  # the site clamps past the last page
+        prev_sig = sig
+        for c in prows:
+            rows.append({'page': page, 'sci': c[0], 'trade': c[1], 'strength': c[2],
+                         'form': c[3], 'price': c[4], 'fetched_on': today})
+        pages_done += 1
+        page += 1
+        if pages_done % 50 == 0:
+            print('pages %d, rows %d' % (pages_done, len(rows)), file=sys.stderr)
+        if not TINY_KEY:
+            time.sleep(0.4)
+    validate_shape(header_seen, rows, pages_done)
     return rows, pages_done
 
 
-def validate(header, rows, pages_done):
+def validate_shape(header, rows, pages_done):
     if header is None:
         fail('the table header was never found')
     if [h.lower() for h in header[:5]] != [h.lower() for h in HEADER[:5]]:
         fail('header is now %r, expected %r' % (header[:5], HEADER[:5]))
     if pages_done < 100:
-        fail('only %d pages read, the list used to be about 465' % pages_done)
+        fail('only %d pages read; the list has been about 460' % pages_done)
     per = collections.Counter(r['page'] for r in rows)
     median = sorted(per.values())[len(per) // 2]
     if not (12 <= median <= 30):
-        fail('a page now carries %d rows, expected about 21' % median)
+        fail('a page now carries %d rows, expected about 20' % median)
     priced = sum(1 for r in rows if re.fullmatch(r'\d+(?:\.\d+)?', r['price'].replace(',', '.')))
     if priced < 0.95 * len(rows):
         fail('only %d of %d prices parse as numbers' % (priced, len(rows)))
     if not (6000 <= len(rows) <= 14000):
-        fail('row count %d is outside the expected band for the SFDA list' % len(rows))
+        fail('row count %d is outside the expected band' % len(rows))
 
 
 def numkey(s):
@@ -199,8 +181,58 @@ def key(trade, form, strength):
     return norm(trade) + '|' + norm(form) + '|' + numkey(strength)
 
 
-def compare(rows):
+def money(s):
+    try:
+        return float((s or '').replace(',', '.').strip())
+    except ValueError:
+        return None
+
+
+def verify_change(trade, strength, form, price):
+    """Re-read one product on the live site and confirm the price. Returns True/False/None."""
+    md = get(SEARCH + urllib.parse.quote(re.sub(r'\s+', ' ', trade).strip()[:60]))
+    if not md or md is BLOCKED:
+        return None
+    _, rows = parse_md(md)
+    want = (norm(form), numkey(strength))
+    for c in rows:
+        if norm(c[1]) != norm(trade):
+            continue
+        if (norm(c[3]), numkey(c[2])) != want:
+            continue
+        got = money(c[4])
+        if got is None:
+            continue
+        return abs(got - price) < 0.005
+    return None
+
+
+def main():
+    write = '--write' in sys.argv
+    max_pages = int(sys.argv[sys.argv.index('--pages') + 1]) if '--pages' in sys.argv else MAX_PAGES
+
+    rows, pages_done = collect(max_pages)
+    if max_pages < 100:
+        print(json.dumps({'pages': pages_done, 'rows': len(rows), 'sample': rows[:3]}, ensure_ascii=False, indent=1))
+        return
+
     app = json.load(open(DATA))
+    today = rows[0]['fetched_on']
+
+    # --- source identity guard: the list must still contain the products we know
+    known = set()
+    for r in app['rows']:
+        spec = r[1] or ''
+        form = spec.split(' · ', 1)[1] if ' · ' in spec else ''
+        known.add(key(r[0], form, r[9]))
+    seen = set(key(r['trade'], r['form'], r['strength']) for r in rows)
+    overlap = len(known & seen) / float(len(known) or 1)
+    if overlap < MIN_IDENTITY_OVERLAP:
+        fail('only %.1f%% of known products appear in this read; the source is not the list we know' % (100 * overlap))
+    if abs(len(rows) - len(app['rows'])) > MAX_ROW_DRIFT * len(app['rows']):
+        fail('row count %d against %d published is outside the allowed drift' % (len(rows), len(app['rows'])))
+
+    # --- compare
     smap = collections.defaultdict(list)
     for r in rows:
         smap[key(r['trade'], r['form'], r['strength'])].append(r)
@@ -210,54 +242,75 @@ def compare(rows):
         form = spec.split(' · ', 1)[1] if ' · ' in spec else ''
         amap[key(r[0], form, r[9])].append(i)
     matched = [k for k in amap if k in smap and len(amap[k]) == 1 and len(smap[k]) == 1]
-    diffs, same = [], 0
+    candidates, same = [], 0
     for k in matched:
         i, s = amap[k][0], smap[k][0]
         old = float(app['rows'][i][7] or 0)
-        new = float(s['price'].replace(',', '.') or 0)
+        new = money(s['price'])
+        if new is None:
+            continue
         if abs(old - new) < 0.005:
             same += 1
         else:
-            diffs.append({'i': i, 'trade': app['rows'][i][0], 'spec': app['rows'][i][1],
-                          'old': old, 'new': new, 'delta': round(new - old, 2)})
-    return app, amap, smap, matched, same, diffs
+            candidates.append({'row': i, 'trade': app['rows'][i][0], 'spec': app['rows'][i][1],
+                               'strength': app['rows'][i][9],
+                               'form': (app['rows'][i][1] or '').split(' · ', 1)[-1],
+                               'old': old, 'new': new, 'page': s['page']})
 
+    if len(candidates) > MAX_CHANGES or (matched and len(candidates) / float(len(matched)) > MAX_CHANGE_SHARE):
+        fail('%d of %d matched prices moved at once; that is a bad source, not a price wave'
+             % (len(candidates), len(matched)))
 
-def main():
-    write = '--write' in sys.argv
-    max_pages = MAX_PAGES
-    if '--pages' in sys.argv:
-        max_pages = int(sys.argv[sys.argv.index('--pages') + 1])
-    rows, pages_done = collect(max_pages)
-    if max_pages < 100:
-        print(json.dumps({'pages': pages_done, 'rows': len(rows), 'sample': rows[:3]}, ensure_ascii=False, indent=1))
-        return
-    app, amap, smap, matched, same, diffs = compare(rows)
-    a_only = [k for k in amap if k not in smap]
-    s_only = [k for k in smap if k not in amap]
-    summary = {'fetched_on': rows[0]['fetched_on'], 'pages': pages_done, 'sfda_rows': len(rows),
+    # --- second read of every candidate, on its own page
+    confirmed, unconfirmed = [], []
+    for c in candidates:
+        ok = verify_change(c['trade'], c['strength'], c['form'], c['new'])
+        if ok is True:
+            confirmed.append(c)
+        else:
+            unconfirmed.append(dict(c, verify='not_found' if ok is None else 'price_differs'))
+        time.sleep(0.4)
+
+    summary = {'fetched_on': today, 'pages': pages_done, 'list_rows': len(rows),
                'app_rows': len(app['rows']), 'app_asOf': app.get('asOf'),
-               'matched': len(matched), 'price_same': same, 'price_differs': len(diffs),
-               'app_only': len(a_only), 'sfda_only': len(s_only)}
+               'identity_overlap': round(overlap, 3),
+               'matched': len(matched), 'price_same': same,
+               'candidates': len(candidates), 'confirmed': len(confirmed),
+               'rejected_by_second_read': len(unconfirmed),
+               'app_only': len([k for k in amap if k not in smap]),
+               'list_only': len([k for k in smap if k not in amap])}
     print(json.dumps(summary, ensure_ascii=False, indent=1))
-    os.makedirs(SNAPDIR, exist_ok=True)
-    stamp = rows[0]['fetched_on']
-    json.dump(rows, open(os.path.join(SNAPDIR, 'sfda-%s.json' % stamp), 'w'), ensure_ascii=False)
+    if unconfirmed:
+        print('REJECTED BY SECOND READ:', json.dumps(unconfirmed, ensure_ascii=False)[:2000], file=sys.stderr)
+
     if not write:
-        print('dry run: nothing written except the snapshot')
+        print('dry run: nothing written')
         return
-    for d in diffs:
-        r = app['rows'][d['i']]
-        r[7] = d['new']
+    if not confirmed:
+        print('no confirmed price change; nothing written, no snapshot, no commit')
+        return
+
+    for c in confirmed:
+        r = app['rows'][c['row']]
+        r[7] = c['new']
         units = r[10]
-        r[11] = round(d['new'] / units, 4) if units and units > 1 and d['new'] > 0 else 0
-    app['asOf'] = stamp
-    app['count'] = len(app['rows'])
+        r[11] = round(c['new'] / units, 4) if units and units > 1 and c['new'] > 0 else 0
+    app['asOf'] = today
     json.dump(app, open(DATA, 'w'), ensure_ascii=False, separators=(',', ':'))
-    json.dump({'asOf': stamp, 'summary': summary, 'changes': diffs},
-              open(os.path.join(REPO, 'docs', 'price_changes_%s.json' % stamp), 'w'),
+    os.makedirs(os.path.join(REPO, 'docs'), exist_ok=True)
+    json.dump({'asOf': today, 'summary': summary, 'changes': confirmed},
+              open(os.path.join(REPO, 'docs', 'price_changes_%s.json' % today), 'w'),
               ensure_ascii=False, indent=1)
-    print('wrote data/drugs.json: %d prices updated' % len(diffs))
+
+    # snapshot only when something actually changed, and only the last 30 days
+    os.makedirs(SNAPDIR, exist_ok=True)
+    json.dump(rows, open(os.path.join(SNAPDIR, 'sfda-%s.json' % today), 'w'), ensure_ascii=False)
+    cutoff = (datetime.date.today() - datetime.timedelta(days=SNAP_KEEP_DAYS)).isoformat()
+    for f in os.listdir(SNAPDIR):
+        m = re.match(r'sfda-(\d{4}-\d{2}-\d{2})\.json$', f)
+        if m and m.group(1) < cutoff:
+            os.remove(os.path.join(SNAPDIR, f))
+    print('wrote %d verified price changes, one snapshot, and the change list' % len(confirmed))
 
 
 if __name__ == '__main__':

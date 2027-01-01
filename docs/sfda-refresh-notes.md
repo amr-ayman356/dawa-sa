@@ -1,7 +1,8 @@
-# SFDA price refresh: the four ways this fails silently
+# SFDA price refresh: how this fails silently
 
-Notes for whoever picks this up next. Written 1 January 2027, after building and
-running the first full refresh against دليل الدوا السعودي (amr-ayman356/dawa-sa).
+Notes for whoever picks this up next. Written 1 January 2027, after building,
+breaking and rebuilding the first refresh of دليل الدوا السعودي
+(amr-ayman356/dawa-sa).
 
 The code will be replaced. These failure modes will not.
 
@@ -9,97 +10,107 @@ The code will be replaced. These failure modes will not.
 
 ## What exists today
 
-- `build/sfda_refresh.py` reads all 460 pages of the SFDA drug list, validates the
-  layout, compares against `data/drugs.json`, and with `--write` updates prices and
-  writes `docs/price_changes_YYYY-MM-DD.json`. Exit 1 = layout change (nothing
-  written). Exit 2 = the source blocked us (nothing written).
-- The daily workflow is **not in the repo yet.** It is written but held until the two
-  requirements at the end of this file are met, so nothing runs on a schedule today.
-- Verified baseline, 1 January 2027, from a plain-HTTPS sweep of 459 pages read
-  15:00-15:06 EET and then re-read page by page: 9,188 rows in the app, 9,177 rows read
-  from the list, 7,386 matched on trade name + form + strength (7,360 identical, 26
-  differing), 729 ambiguous keys, 104 app rows with no row in the list, 123 list rows
-  with no app row. 25 prices were real moves (22 up, 3 down), and each one was
-  confirmed by re-reading the SFDA page it came from. ROLITAC 5 mg reads 2350.808 in
-  the app against 2350.80 on the list: a rounding artefact of the December build, not
-  a price change, left alone.
+- `build/sfda_refresh.py` reads all ~460 pages of the SFDA drug list over plain
+  HTTPS, checks the source, compares against `data/drugs.json`, re-reads every
+  candidate price change on the live site, and only then writes. Exit 1 = source
+  failure (nothing written). Exit 2 = the firewall blocked us (nothing written).
+- `.github/workflows/sfda-refresh.yml` runs it daily at 03:17 UTC, commits only
+  when a confirmed price moved, retries once after 20 minutes on exit 2, and
+  comments on an existing open issue instead of opening a new one every day.
+- Verified baseline from the first published refresh (1 January 2027): 9,197 list
+  rows against 9,188 published; 7,406 matched on trade name + form + strength;
+  7,380 identical; 26 differ, of which 25 are real moves and one is a rounding
+  artefact; 84 published rows absent from the list and 123 list rows absent from the
+  app, all left untouched; 729 ambiguous keys excluded from price updates.
 
-## 1. The WAF blocks bursts
+## 1. A fetch route can return a table that is not the live page
 
-SFDA's firewall answers a burst of requests with "The requested URL was rejected.
-Please consult with your administrator. Your support ID is: ..." and a fresh ID each
-time. It is an HTML page with a 200 status, so a naive parser sees a page with no
-table and can mistake it for a layout change. It blocked TinyFetch after about 50
-pages and our own machine after 53 pages, and the block outlasted five minutes.
+This is the one that actually bit, and it is the reason the guard in the script
+exists. On 1 January, a research fetch route returned page after page of
+well-formed tables, 20 rows each, correct header, correct column order, no block
+page, no retry, no short page, and 33 of 35 prices that were not the prices the
+live site showed at the same minute. The same route served the same wrong value on
+two sweeps fifteen minutes apart, so it was systematic, not a flake.
+
+Why it is silent: nothing about the shape of the page is wrong. Row counts, headers
+and column order all pass. Only a second, independent read of the same product
+catches it.
+
+What to do: the script now re-reads every candidate change on the live site by
+product name (`?TradeName=`) and keeps a change only if that second read agrees. It
+also refuses the whole run when more than 2% of matched prices moved, or more than
+200 rows did. Never write a price that has been read once.
+
+A footnote on that first sweep, because it is the same lesson in a smaller form:
+its own page cache was missing one page out of 460. Nothing failed, nothing warned,
+and the 20 products on that page were counted as absent from the list - 104 absent
+rows instead of the true 84 - until the page was re-read. A missing page and a
+stale page look identical in the summary. Re-read before you publish, and treat a
+sudden change in the residue counts as a symptom, not a fact about the world.
+
+## 2. The firewall blocks bursts
+
+SFDA answers a burst with "The requested URL was rejected. Please consult with your
+administrator. Your support ID is: ..." and a fresh ID each time. It is an HTML page
+with a 200 status, so a naive parser sees a page with no table and can mistake it
+for a layout change. It stopped TinyFetch after about 50 pages and a direct pull
+after 53, and the block outlasted five minutes.
 
 Why it is silent: the block returns success status codes. Only the body says no.
-What to do: `sfda_refresh.py` detects the rejection text and exits 2 (SOURCE
-BLOCKED), which the workflow retries. Pace the requests; do not parallelise hard.
-If a future implementation stops distinguishing this from a layout change, the daily
-job will either alarm every day or, worse, "succeed" with a partial snapshot.
+What to do: detect the rejection text, exit 2, back off, retry once much later. Do
+not parallelise hard. Pace plain HTTPS at about one request every half second.
 
-## 2. The list's membership drifts
+## 3. The list's membership drifts
 
 The list is not a fixed set. On 1 January, ORENCIA 250MG and every ABATACEPT entry
 were on page 1 at 14:45 and were nowhere in the 460 pages at 15:02. Two sweeps
-fifteen minutes apart disagreed on about fifty rows. The ordering within a sweep is
-stable, so this is the list itself changing, not shuffling.
+fifteen minutes apart disagreed on about fifty rows. Ordering within a sweep is
+stable, so this is the list itself changing.
 
 Why it is silent: a diff that deletes rows missing from the list would quietly
 remove real drugs, and the app would look fine.
 What to do: compare by identity (trade name + form + strength), only ever update a
-price on a confirmed match, and never delete a row because it vanished. Report the
+price on a confirmed match, and never delete a row for being absent. Report the
 residue as a count, not as a change.
 
-## 3. Browser routes cannot reach Saudi government domains
+## 4. Browser routes cannot reach Saudi government domains
 
 The cloud browser could not open `www.sfda.gov.sa` or `developer.sfda.gov.sa` on
 either config tried (route failure, then a TLS timeout at the provider's proxy), and
 `example.com` failed on the same lease, so it is the exit route, not the sites. Our
-own machine reached `www.sfda.gov.sa` (until the WAF) but fails the TLS handshake to
+own machine reached `www.sfda.gov.sa` but fails the TLS handshake to
 `developer.sfda.gov.sa`. Only the research fetch path reaches the developer portal,
 and it cannot submit a form.
 
 Why it is silent: a route failure looks like a site outage, and someone will keep
 retrying instead of changing approach.
-What to do: do not plan browser work against Saudi government domains. Pull the
-list over plain HTTPS from a runner that can reach it, which GitHub Actions can.
+What to do: do not plan browser work against Saudi government domains. The GitHub
+runner reaches the list fine: 469 pages in four minutes, no rejection.
 
-## 4. The official API needs him, not us
+## 5. The official API needs him, not us
 
 SFDA publishes a Registered Drug Service (developer.sfda.gov.sa): open data, JSON,
 bearer token, product list and search by barcode, registration number or keyword.
-That is the durable answer, because it removes the scrape, the WAF and the drift.
+That is the durable answer, because it removes the scrape, the firewall and the
+drift.
 
 What it gives that the scrape does not: a stable, documented enumeration of
-registered products with their fields, instead of 460 HTML pages whose membership
-changes under you, and no firewall to negotiate.
-
+registered products instead of 460 HTML pages whose membership changes under you.
 What he would need to do: register on the developer portal with his own identity.
-That is a Saudi government portal, so it may ask for a company, an ID or a national
-number, and it may need manual approval. It was not attempted from here, and no form
+It is a Saudi government portal, so it may ask for a company, an ID or a national
+number, and it may need manual approval. It was not attempted from here and no form
 was filled. Cost: nothing.
 
 Why it is silent: without the API the scrape keeps working, just worse, so nobody
 notices the standing risk until the day it breaks.
 
-## 5. A sweep can look complete and be wrong
+## Transport decision
 
-The first full sweep on 1 January reported 35 price moves and a drugs.json was built
-from them. Re-reading the live list for those same 35 rows showed the old price still
-in place on 25, a third value on one, and no match at all for 7. Two agreed. The same
-script run over a plain-HTTPS sweep of the same pages reproduced the live site on every
-row sampled, so the comparison was sound and the fetching was not: that sweep had 9,119
-rows against 9,177 from a clean sweep, and its residue counts were 49 and 48 against
-104 and 123.
-
-Why it is silent: a bad fetch still returns a table, so the layout check passes and the
-comparison reads as confident. Nothing in the output says "these prices are not what
-the site says".
-
-What to do: never trust a sweep on its own numbers. Re-read the page for every row you
-are about to change and write only the ones that match on the second read. That is why
-the 1 January data file carries 25 changes rather than 35.
+Plain HTTPS from the GitHub runner is the transport for the daily read. TinyFish is
+out of that path: SFDA's firewall rejects a 460-page burst from it after about 50
+pages, and no transport's reputation is worth trusting over a second read of the
+data. TinyFish stays useful for small one-off reads and spot checks, where its live
+fetch and clean extraction are good.
 
 ## One open question, deliberately not acted on
 
@@ -109,21 +120,3 @@ STERILE WATER FOR IRRIGATION, COMPOUND SODIUM LACTATE INFUSION, BALANCED
 ELECTROLYTES pH 7.4 solution for infusion, CERNEVIT, CATALIN OPH. SOLUTION, MIXAVIT
 TAB. Most look like deliberate exclusions (irrigation water, diluents, vitamins).
 Adding them silently would change the app's contents without anyone deciding.
-
----
-
-## Requirements before the workflow lands
-
-1. **Do not commit on days when no price moved, and do not grow the public repo by a
-   snapshot every day.** Today the script writes `data/snapshots/sfda-YYYY-MM-DD.json`
-   on every run and the commit step stages `data/snapshots` unconditionally, so the job
-   commits every day even when nothing changed, contradicts its own "commits only when
-   prices moved" note, and triggers a Pages rebuild daily. Each snapshot is about 1.5 MB,
-   so the public repo grows roughly 0.5 GB a year for no reader's benefit. Stage the
-   snapshot only when at least one price actually changed, or keep snapshots out of the
-   repo entirely with a retention rule somewhere else.
-
-2. **A failure must not open a new issue every day.** The failure step creates a fresh
-   issue on every failed run, so a week of failures is seven identical issues and the
-   real one gets lost. Before creating, look for an open issue with the same title and
-   comment on it instead; open a new one only when none is open.

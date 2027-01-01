@@ -1,0 +1,85 @@
+name: SFDA price refresh
+
+# Daily re-read of the SFDA drug list.
+# Transport is plain HTTPS from the runner: no API key, no wallet, no browser.
+# TinyFish is deliberately NOT in this path. It was tried: SFDA's firewall
+# rejects a 460-page burst from it after about 50 pages, and a fetch route that
+# is not the live site can return perfectly shaped tables carrying wrong prices.
+# What protects this job is the second read of every changed price, not the
+# transport's reputation.
+on:
+  schedule:
+    - cron: '17 3 * * *'        # 06:17 Riyadh, quiet hour
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  issues: write
+
+jobs:
+  refresh:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Read, verify, compare, and only then write
+        run: |
+          set +e
+          python3 build/sfda_refresh.py --write; rc=$?
+          if [ $rc -eq 2 ]; then
+            echo "SFDA's firewall rejected the requests. Waiting 20 minutes, then trying once more."
+            sleep 1200
+            python3 build/sfda_refresh.py --write; rc=$?
+          fi
+          exit $rc
+
+      - name: Commit only what actually changed
+        run: |
+          git config user.name  "dawa-sa refresh"
+          git config user.email "actions@users.noreply.github.com"
+          # data/drugs.json and the change list are only written when at least one
+          # price was confirmed changed. The snapshot is written on the same run only.
+          git add -A data/drugs.json docs/price_changes_*.json
+          if [ -d data/snapshots ]; then git add -A data/snapshots; fi
+          if git diff --cached --quiet; then
+            echo "no confirmed price change today: nothing to commit"
+            exit 0
+          fi
+          git commit -m "price refresh $(date -u +%F)"
+          git push
+
+      - name: Raise the alarm once, not every day
+        if: failure()
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const title = 'SFDA refresh failed: source blocked or the list changed shape';
+            const body = [
+              'The daily SFDA refresh did not finish, so no price was updated today.',
+              '',
+              'Look at the failed run log for the line that says `SOURCE FAILURE:` or `SOURCE BLOCKED:`.',
+              'SOURCE BLOCKED means the firewall rejected the requests and the job already retried once;',
+              'run it again later. SOURCE FAILURE means the page no longer looks like the drug list, or the',
+              'source no longer resembles the list we know; nothing was written, so the published prices are',
+              'still the last verified ones.',
+              '',
+              'Do not publish anything until `python3 build/sfda_refresh.py` passes locally.'
+            ].join('\n');
+            const { data: open } = await github.rest.issues.listForRepo({
+              owner: context.repo.owner, repo: context.repo.repo, state: 'open', per_page: 100
+            });
+            const existing = open.find(i => i.title === title && !i.pull_request);
+            if (existing) {
+              await github.rest.issues.createComment({
+                owner: context.repo.owner, repo: context.repo.repo,
+                issue_number: existing.number,
+                body: `Still failing as of ${new Date().toISOString().slice(0, 10)}. See run ${context.runId}.`
+              });
+            } else {
+              await github.rest.issues.create({
+                owner: context.repo.owner, repo: context.repo.repo, title, body
+              });
+            }
