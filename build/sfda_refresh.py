@@ -29,7 +29,6 @@ REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 DATA = os.path.join(REPO, 'data', 'drugs.json')
 SNAPDIR = os.path.join(REPO, 'data', 'snapshots')
 SNAP_KEEP_DAYS = 30
-TINY_KEY = os.environ.get('TINYFISH_API_KEY', '').strip()
 HEADER = ['Scientific Name', 'Trade Name', 'Strength', 'Doesage Form', 'Price', 'Details']
 UA = 'Mozilla/5.0 (compatible; dawa-sa-refresh/2.0)'
 MAX_PAGES = 900
@@ -39,8 +38,8 @@ BLOCKED = object()
 # Guard rails
 MIN_IDENTITY_OVERLAP = 0.90     # share of known products that must still appear
 MAX_ROW_DRIFT = 0.15            # row count vs the published data
-MAX_CHANGE_SHARE = 0.02         # share of matched prices allowed to move at once
-MAX_CHANGES = 200
+MAX_CHANGE_SHARE = float((os.environ.get('SFDA_MAX_CHANGE_SHARE') or '').strip() or '0.02')  # share of matched prices
+MAX_CHANGES = int((os.environ.get('SFDA_MAX_CHANGES') or '').strip() or '200')            # rows, absolute
 
 
 def fail(msg):
@@ -93,7 +92,13 @@ def html_to_md_table(html):
 
 
 def get(url, tries=4):
-    """Return markdown for a URL, BLOCKED on the firewall, or '' on failure."""
+    """Markdown for a URL, BLOCKED if the firewall kept rejecting it, else '' on failure.
+
+    The block signal must survive to the caller: a rejected page is an empty page, and
+    an empty page that reaches the sweep looks like a layout failure, which is the wrong
+    alarm and skips the retry that would have fixed it.
+    """
+    saw_block = False
     for attempt in range(tries):
         try:
             req = urllib.request.Request(url, headers={'User-Agent': UA, 'Accept-Language': 'en'})
@@ -101,33 +106,25 @@ def get(url, tries=4):
                 html = r.read().decode('utf-8', 'replace')
             md = html_to_md_table(html)
             if md is BLOCKED:
+                saw_block = True
+                print('firewall rejection (%s), backing off' % url, file=sys.stderr)
                 time.sleep(20 * (attempt + 1))
                 continue
             return md
         except Exception as e:
             print('fetch failed (%s): %s' % (url, e), file=sys.stderr)
             time.sleep(3 * (attempt + 1))
-    return ''
-
-
-def fetch_tinyfish(url):
-    body = json.dumps({'urls': [url], 'format': 'markdown', 'ttl': 0}).encode()
-    req = urllib.request.Request('https://api.fetch.tinyfish.ai', data=body, method='POST',
-                                 headers={'X-API-Key': TINY_KEY, 'Content-Type': 'application/json'})
-    with urllib.request.urlopen(req, timeout=60) as r:
-        j = json.loads(r.read().decode())
-    res = (j.get('results') or [{}])[0]
-    return res.get('text') or ''
+    return BLOCKED if saw_block else ''
 
 
 def collect(max_pages=MAX_PAGES):
     today = datetime.date.today().isoformat()
     rows, page, prev_sig, pages_done, header_seen = [], 1, None, 0, None
     while page <= max_pages:
-        md = fetch_tinyfish(BASE + '?page=%d' % page) if TINY_KEY else get(BASE + '?page=%d' % page)
+        md = get(BASE + '?page=%d' % page)
+        if md is BLOCKED:
+            blocked('the firewall rejected page %d after %d pages' % (page, pages_done))
         if not md:
-            if not rows:
-                blocked('nothing came back at page %d' % page)
             fail('page %d came back empty after %d pages' % (page, pages_done))
         hdr, prows = parse_md(md)
         if hdr:
@@ -143,9 +140,9 @@ def collect(max_pages=MAX_PAGES):
         page += 1
         if pages_done % 50 == 0:
             print('pages %d, rows %d' % (pages_done, len(rows)), file=sys.stderr)
-        if not TINY_KEY:
-            time.sleep(0.4)
-    validate_shape(header_seen, rows, pages_done)
+        time.sleep(0.4)
+    if max_pages >= 100:            # a small --pages run is a smoke test, not a sweep
+        validate_shape(header_seen, rows, pages_done)
     return rows, pages_done
 
 
@@ -208,8 +205,13 @@ def verify_change(trade, strength, form, price):
 
 
 def main():
+    global MAX_CHANGES, MAX_CHANGE_SHARE
     write = '--write' in sys.argv
     max_pages = int(sys.argv[sys.argv.index('--pages') + 1]) if '--pages' in sys.argv else MAX_PAGES
+    if '--max-changes' in sys.argv:
+        MAX_CHANGES = int(sys.argv[sys.argv.index('--max-changes') + 1])
+    if '--max-change-share' in sys.argv:
+        MAX_CHANGE_SHARE = float(sys.argv[sys.argv.index('--max-change-share') + 1])
 
     rows, pages_done = collect(max_pages)
     if max_pages < 100:
@@ -258,8 +260,12 @@ def main():
                                'old': old, 'new': new, 'page': s['page']})
 
     if len(candidates) > MAX_CHANGES or (matched and len(candidates) / float(len(matched)) > MAX_CHANGE_SHARE):
-        fail('%d of %d matched prices moved at once; that is a bad source, not a price wave'
-             % (len(candidates), len(matched)))
+        fail('%d of %d matched prices moved at once, above the guard (%d rows or %.1f%%).'
+             % (len(candidates), len(matched), MAX_CHANGES, 100 * MAX_CHANGE_SHARE) + '\n'
+             '  Two things can look like this: a source that is not the live list, or a genuine wide revision.\n'
+             '  Review a sample of the candidate pages by hand. If they are real, re-run with the guard raised,\n'
+             '  for example --max-changes 2000 --max-change-share 0.5, and commit the resulting change list.\n'
+             '  Do not raise it without looking: the wrong source also looks exactly like this.')
 
     # --- second read of every candidate, on its own page
     confirmed, unconfirmed = [], []

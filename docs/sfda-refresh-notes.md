@@ -17,11 +17,16 @@ The code will be replaced. These failure modes will not.
 - `.github/workflows/sfda-refresh.yml` runs it daily at 03:17 UTC, commits only
   when a confirmed price moved, retries once after 20 minutes on exit 2, and
   comments on an existing open issue instead of opening a new one every day.
-- Verified baseline from the first published refresh (1 January 2027): 9,197 list
-  rows against 9,188 published; 7,406 matched on trade name + form + strength;
-  7,380 identical; 26 differ, of which 25 are real moves and one is a rounding
-  artefact; 84 published rows absent from the list and 123 list rows absent from the
-  app, all left untouched; 729 ambiguous keys excluded from price updates.
+- The blast-radius guard (2% of matched prices, or 200 rows) is a default, not a
+  wall: raise it for one run with `--max-changes` / `--max-change-share`, or from
+  the Actions tab's run inputs. Raise it only after reviewing a sample by hand,
+  because a genuine ministry-wide re-pricing and a bad source look identical.
+- Verified baseline from the first published refresh (1 January 2027), from a
+  complete read of all 460 pages: 9,197 list rows against 9,188 published; 7,406
+  matched on trade name + form + strength; 7,380 identical; 26 differ, of which 25
+  are real moves and one is a rounding artefact; 84 published rows absent from the
+  list and 123 list rows absent from the app, all left untouched; 729 ambiguous keys
+  excluded from price updates.
 
 ## 1. A fetch route can return a table that is not the live page
 
@@ -41,12 +46,12 @@ product name (`?TradeName=`) and keeps a change only if that second read agrees.
 also refuses the whole run when more than 2% of matched prices moved, or more than
 200 rows did. Never write a price that has been read once.
 
-A footnote on that first sweep, because it is the same lesson in a smaller form:
-its own page cache was missing one page out of 460. Nothing failed, nothing warned,
-and the 20 products on that page were counted as absent from the list - 104 absent
-rows instead of the true 84 - until the page was re-read. A missing page and a
-stale page look identical in the summary. Re-read before you publish, and treat a
-sudden change in the residue counts as a symptom, not a fact about the world.
+A footnote on that first sweep, because it is the same lesson in a smaller form: its
+own page cache was missing one page out of 460. Nothing failed, nothing warned, and
+the 20 products on that page were counted as absent from the list - 104 absent rows
+instead of the true 84 - until the page was re-read. A missing page and a stale page
+look identical in the summary. Treat a jump in the residue counts as a symptom, not
+as a fact about the world.
 
 ## 2. The firewall blocks bursts
 
@@ -106,8 +111,10 @@ notices the standing risk until the day it breaks.
 
 ## Transport decision
 
-Plain HTTPS from the GitHub runner is the transport for the daily read. TinyFish is
-out of that path: SFDA's firewall rejects a 460-page burst from it after about 50
+Plain HTTPS from the GitHub runner is the transport for the daily read. The TinyFish
+branch has been deleted from the script, not left dormant behind an environment
+variable: a route we have seen serve a page that is not the live page should not be
+one variable away from running. TinyFish is out of that path: SFDA's firewall rejects a 460-page burst from it after about 50
 pages, and no transport's reputation is worth trusting over a second read of the
 data. TinyFish stays useful for small one-off reads and spot checks, where its live
 fetch and clean extraction are good.

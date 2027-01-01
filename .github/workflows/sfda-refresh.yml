@@ -2,15 +2,24 @@ name: SFDA price refresh
 
 # Daily re-read of the SFDA drug list.
 # Transport is plain HTTPS from the runner: no API key, no wallet, no browser.
-# TinyFish is deliberately NOT in this path. It was tried: SFDA's firewall
-# rejects a 460-page burst from it after about 50 pages, and a fetch route that
-# is not the live site can return perfectly shaped tables carrying wrong prices.
-# What protects this job is the second read of every changed price, not the
-# transport's reputation.
+# TinyFish is not in this path and no longer in the script at all. It was tried:
+# SFDA's firewall rejects a 460-page burst from it after about 50 pages, and a
+# fetch route that is not the live site returned perfectly shaped tables carrying
+# 33 wrong prices on 1 January 2027. What protects this job is the second read of
+# every changed price, not the transport's reputation.
 on:
   schedule:
     - cron: '17 3 * * *'        # 06:17 Riyadh, quiet hour
   workflow_dispatch:
+    inputs:
+      max_changes:
+        description: 'Raise the blast-radius row cap for this run only (blank = 200)'
+        required: false
+        default: ''
+      max_change_share:
+        description: 'Raise the blast-radius share cap for this run only, e.g. 0.5 (blank = 0.02)'
+        required: false
+        default: ''
 
 permissions:
   contents: write
@@ -26,6 +35,10 @@ jobs:
           python-version: '3.11'
 
       - name: Read, verify, compare, and only then write
+        env:
+          # Empty on scheduled runs, which keeps the built-in guards.
+          SFDA_MAX_CHANGES: ${{ github.event.inputs.max_changes }}
+          SFDA_MAX_CHANGE_SHARE: ${{ github.event.inputs.max_change_share }}
         run: |
           set +e
           python3 build/sfda_refresh.py --write; rc=$?
@@ -40,8 +53,8 @@ jobs:
         run: |
           git config user.name  "dawa-sa refresh"
           git config user.email "actions@users.noreply.github.com"
-          # data/drugs.json and the change list are only written when at least one
-          # price was confirmed changed. The snapshot is written on the same run only.
+          # data/drugs.json and the change list are written only when at least one
+          # price was confirmed changed. The snapshot is written on that same run only.
           git add -A data/drugs.json docs/price_changes_*.json
           if [ -d data/snapshots ]; then git add -A data/snapshots; fi
           if git diff --cached --quiet; then
@@ -62,10 +75,12 @@ jobs:
               '',
               'Look at the failed run log for the line that says `SOURCE FAILURE:` or `SOURCE BLOCKED:`.',
               'SOURCE BLOCKED means the firewall rejected the requests and the job already retried once;',
-              'run it again later. SOURCE FAILURE means the page no longer looks like the drug list, or the',
-              'source no longer resembles the list we know; nothing was written, so the published prices are',
-              'still the last verified ones.',
+              'run it again later. SOURCE FAILURE means the page no longer looks like the drug list, the',
+              'source no longer resembles the list we know, or more prices moved at once than the guard',
+              'allows; nothing was written, so the published prices are still the last verified ones.',
               '',
+              'If the log says more prices moved than the guard allows and the moves are real, review a',
+              'sample by hand and re-run this workflow from the Actions tab with `max_changes` raised.',
               'Do not publish anything until `python3 build/sfda_refresh.py` passes locally.'
             ].join('\n');
             const { data: open } = await github.rest.issues.listForRepo({
