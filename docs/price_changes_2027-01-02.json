@@ -1,0 +1,30 @@
+{
+ "asOf": "2027-01-02",
+ "summary": {
+  "fetched_on": "2027-01-02",
+  "pages": 460,
+  "list_rows": 9197,
+  "app_rows": 9188,
+  "app_asOf": "2027-01-01",
+  "identity_overlap": 0.99,
+  "matched": 7406,
+  "price_same": 7405,
+  "candidates": 1,
+  "confirmed": 1,
+  "rejected_by_second_read": 0,
+  "app_only": 84,
+  "list_only": 123
+ },
+ "changes": [
+  {
+   "row": 1055,
+   "trade": "ROLITAC 5 mg Capsule",
+   "spec": "5 mg · Capsule, hard",
+   "strength": "5 mg",
+   "form": "Capsule, hard",
+   "old": 2350.808,
+   "new": 2350.8,
+   "page": 223
+  }
+ ]
+}
